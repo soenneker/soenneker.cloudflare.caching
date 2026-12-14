@@ -31,71 +31,58 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         {
             CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
             var settings = new CloudflareCacheSettings();
-            
-            // Get each setting individually instead of using the obsolete bulk GetAsync
-            try
-            {
-                ZoneSettingsGetSingleSetting200Response? browserCacheResponse = await client.Zones[zoneId].Settings["browser_cache_ttl"].GetAsync(cancellationToken: cancellationToken).NoSync();
-                if (browserCacheResponse?.Result?.ZonesBrowserCacheTtl2 != null)
+            var requests = client.Zones[zoneId].Settings;
+
+            // Each read owns a different property and handles failures independently.
+            await Task.WhenAll(
+                Read("browser_cache_ttl", "browser cache TTL setting", static (settings, response) =>
                 {
-                    settings.BrowserCacheTtl = browserCacheResponse.Result.ZonesBrowserCacheTtl2.Value;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Could not get browser cache TTL setting for zone {ZoneId}", zoneId);
-            }
-            
-            try
-            {
-                ZoneSettingsGetSingleSetting200Response? queryStringResponse = await client.Zones[zoneId].Settings["sort_query_string_for_cache"].GetAsync(cancellationToken: cancellationToken).NoSync();
-                if (queryStringResponse?.Result?.ZonesSortQueryStringForCache2?.Value != null)
+                    if (response?.Result?.ZonesBrowserCacheTtl2 != null)
+                    {
+                        settings.BrowserCacheTtl = response.Result.ZonesBrowserCacheTtl2.Value;
+                    }
+                }),
+                Read("sort_query_string_for_cache", "query string sort setting", static (settings, response) =>
                 {
-                    settings.QueryStringSort = Enum.Parse<ZonesSortQueryStringForCacheValue>(queryStringResponse.Result.ZonesSortQueryStringForCache2.Value.Value.ToString());
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Could not get query string sort setting for zone {ZoneId}", zoneId);
-            }
-            
-            try
-            {
-                ZoneSettingsGetSingleSetting200Response? cacheLevelResponse = await client.Zones[zoneId].Settings["cache_level"].GetAsync(cancellationToken: cancellationToken).NoSync();
-                if (cacheLevelResponse?.Result?.ZonesCacheLevel2 != null)
+                    if (response?.Result?.ZonesSortQueryStringForCache2?.Value != null)
+                    {
+                        settings.QueryStringSort = Enum.Parse<ZonesSortQueryStringForCacheValue>(response.Result.ZonesSortQueryStringForCache2.Value.Value.ToString());
+                    }
+                }),
+                Read("cache_level", "cache level setting", static (settings, response) =>
                 {
-                    settings.CacheLevel = cacheLevelResponse.Result.ZonesCacheLevel2.Value is { } value ? Enum.Parse<ZonesCacheLevelValue>(value.ToString()) : null;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Could not get cache level setting for zone {ZoneId}", zoneId);
-            }
-            
-            try
-            {
-                ZoneSettingsGetSingleSetting200Response? alwaysOnlineResponse = await client.Zones[zoneId].Settings["always_online"].GetAsync(cancellationToken: cancellationToken).NoSync();
-                if (alwaysOnlineResponse?.Result?.ZonesAlwaysOnline?.Value != null)
+                    if (response?.Result?.ZonesCacheLevel2 != null)
+                    {
+                        settings.CacheLevel = response.Result.ZonesCacheLevel2.Value is { } value ? Enum.Parse<ZonesCacheLevelValue>(value.ToString()) : null;
+                    }
+                }),
+                Read("always_online", "always online setting", static (settings, response) =>
                 {
-                    settings.AlwaysOnline = Enum.Parse<ZonesAlwaysOnlineValue>(alwaysOnlineResponse.Result.ZonesAlwaysOnline.Value.Value.ToString());
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Could not get always online setting for zone {ZoneId}", zoneId);
-            }
-            
-            try
-            {
-                ZoneSettingsGetSingleSetting200Response? developmentModeResponse = await client.Zones[zoneId].Settings["development_mode"].GetAsync(cancellationToken: cancellationToken).NoSync();
-                if (developmentModeResponse?.Result?.ZonesDevelopmentMode?.Value != null)
+                    if (response?.Result?.ZonesAlwaysOnline?.Value != null)
+                    {
+                        settings.AlwaysOnline = Enum.Parse<ZonesAlwaysOnlineValue>(response.Result.ZonesAlwaysOnline.Value.Value.ToString());
+                    }
+                }),
+                Read("development_mode", "development mode setting", static (settings, response) =>
                 {
-                    settings.DevelopmentMode = Enum.Parse<ZonesDevelopmentModeValue>(developmentModeResponse.Result.ZonesDevelopmentMode.Value.Value.ToString());
-                }
-            }
-            catch (Exception ex)
+                    if (response?.Result?.ZonesDevelopmentMode?.Value != null)
+                    {
+                        settings.DevelopmentMode = Enum.Parse<ZonesDevelopmentModeValue>(response.Result.ZonesDevelopmentMode.Value.Value.ToString());
+                    }
+                })).NoSync();
+
+            async Task Read(string id, string description, Action<CloudflareCacheSettings, ZoneSettingsGetSingleSetting200Response?> assign)
             {
-                _logger.LogDebug(ex, "Could not get development mode setting for zone {ZoneId}", zoneId);
+                try
+                {
+                    ZoneSettingsGetSingleSetting200Response? response = await requests[id].GetAsync(cancellationToken: cancellationToken).NoSync();
+                    assign(settings, response);
+                }
+                catch (Exception ex)
+                {
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        _logger.LogDebug(ex, "Could not get {Setting} for zone {ZoneId}", description, zoneId);
+                }
             }
 
             return settings;
@@ -114,7 +101,8 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         {
             CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
             // Update each setting individually instead of using the obsolete bulk PatchAsync
-            var updateTasks = new List<Task>();
+            var requests = client.Zones[zoneId].Settings;
+            var updateTasks = new List<Task>(5);
             
             // Update browser cache TTL.
             if (settings.BrowserCacheTtl.HasValue)
@@ -129,7 +117,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(client.Zones[zoneId].Settings["browser_cache_ttl"].PatchAsync(browserCacheRequest, cancellationToken: cancellationToken));
+                updateTasks.Add(requests["browser_cache_ttl"].PatchAsync(browserCacheRequest, cancellationToken: cancellationToken));
             }
             
             // Query string sorting uses the on/off wire enum.
@@ -145,7 +133,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(client.Zones[zoneId].Settings["sort_query_string_for_cache"].PatchAsync(queryStringRequest, cancellationToken: cancellationToken));
+                updateTasks.Add(requests["sort_query_string_for_cache"].PatchAsync(queryStringRequest, cancellationToken: cancellationToken));
             }
             
             // Update cache level.
@@ -161,7 +149,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(client.Zones[zoneId].Settings["cache_level"].PatchAsync(cacheLevelRequest, cancellationToken: cancellationToken));
+                updateTasks.Add(requests["cache_level"].PatchAsync(cacheLevelRequest, cancellationToken: cancellationToken));
             }
             
             // Update always online only when the caller supplied it.
@@ -177,7 +165,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(client.Zones[zoneId].Settings["always_online"].PatchAsync(alwaysOnlineRequest, cancellationToken: cancellationToken));
+                updateTasks.Add(requests["always_online"].PatchAsync(alwaysOnlineRequest, cancellationToken: cancellationToken));
             }
             
             // Update development mode only when the caller supplied it.
@@ -193,7 +181,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(client.Zones[zoneId].Settings["development_mode"].PatchAsync(developmentModeRequest, cancellationToken: cancellationToken));
+                updateTasks.Add(requests["development_mode"].PatchAsync(developmentModeRequest, cancellationToken: cancellationToken));
             }
             
             // Wait for all updates to complete
