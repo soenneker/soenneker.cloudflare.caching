@@ -3,6 +3,7 @@ using Soenneker.Cloudflare.Caching.Abstract;
 using Soenneker.Cloudflare.Caching.Models;
 using Soenneker.Cloudflare.OpenApiClient;
 using Soenneker.Cloudflare.OpenApiClient.Models;
+using Soenneker.Cloudflare.OpenApiClient.Zones.Item.Settings;
 using Soenneker.Cloudflare.Utils.Client.Abstract;
 using Soenneker.Extensions.Task;
 using Soenneker.Extensions.ValueTask;
@@ -29,9 +30,8 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
+            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
             var settings = new CloudflareCacheSettings();
-            var requests = client.Zones[zoneId].Settings;
 
             // Each read owns a different property and handles failures independently.
             await Task.WhenAll(
@@ -99,9 +99,8 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
+            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
             // Update each setting individually instead of using the obsolete bulk PatchAsync
-            var requests = client.Zones[zoneId].Settings;
             var updateTasks = new List<Task>(5);
             
             // Update browser cache TTL.
@@ -379,8 +378,8 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
-            return await client.Zones[zoneId].Settings["crawler_hints"].GetAsync(cancellationToken: cancellationToken).NoSync();
+            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
+            return await requests["crawler_hints"].GetAsync(cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
@@ -393,7 +392,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
+            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
 
             var request = new ZonesZoneSettingsSingleRequest
             {
@@ -403,7 +402,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                 }
             };
 
-            return await client.Zones[zoneId].Settings["crawler_hints"].PatchAsync(request, cancellationToken: cancellationToken).NoSync();
+            return await requests["crawler_hints"].PatchAsync(request, cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
@@ -428,8 +427,8 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            CloudflareOpenApiClient client = await _client.Get(cancellationToken);
-            return await client.Zones[zoneId].Settings["always_online"].GetAsync(cancellationToken: cancellationToken);
+            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
+            return await requests["always_online"].GetAsync(cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {
@@ -443,7 +442,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
+            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
 
             var request = new ZonesZoneSettingsSingleRequest
             {
@@ -453,7 +452,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                 }
             };
 
-            return await client.Zones[zoneId].Settings["always_online"].PatchAsync(request, cancellationToken: cancellationToken).NoSync();
+            return await requests["always_online"].PatchAsync(request, cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
@@ -472,5 +471,13 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         CancellationToken cancellationToken = default)
     {
         return UpdateAlwaysOnline(zoneId, false, cancellationToken);
+    }
+
+    private async ValueTask<SettingsRequestBuilder> GetSettingsBuilder(string zoneId, CancellationToken cancellationToken)
+    {
+        // Cloudflare deprecated bulk settings access. Keep using the individual setting endpoints.
+        var adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
+        string baseUrl = adapter.BaseUrl ?? throw new InvalidOperationException("The Cloudflare request adapter has no base URL.");
+        return new SettingsRequestBuilder(new Dictionary<string, object> { ["baseurl"] = baseUrl, ["zoneId"] = zoneId }, adapter);
     }
 }
