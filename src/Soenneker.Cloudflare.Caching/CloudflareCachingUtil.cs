@@ -1,9 +1,10 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Kiota.Abstractions;
 using Soenneker.Cloudflare.Caching.Abstract;
 using Soenneker.Cloudflare.Caching.Models;
 using Soenneker.Cloudflare.OpenApiClient;
 using Soenneker.Cloudflare.OpenApiClient.Models;
-using Soenneker.Cloudflare.OpenApiClient.Zones.Item.Settings;
+using Soenneker.Cloudflare.OpenApiClient.Zones.Item.Settings.Item;
 using Soenneker.Cloudflare.Utils.Client.Abstract;
 using Soenneker.Extensions.Task;
 using Soenneker.Extensions.ValueTask;
@@ -17,6 +18,48 @@ namespace Soenneker.Cloudflare.Caching;
 /// <inheritdoc cref="ICloudflareCachingUtil" />
 public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
 {
+    private static readonly Action<ILogger, string?, string?, Exception?> _logGetCacheSettingsDebug =
+        LoggerMessage.Define<string?, string?>(LogLevel.Debug, default, "Could not get {Setting} for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logGetCacheSettingsFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error getting cache settings for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logUpdateCacheSettingsFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error updating cache settings for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logPurgeCacheFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error purging cache for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logPurgeCacheByHostnameFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error purging cache by hostname for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logPurgeCacheByTagsFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error purging cache by tags for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logPurgeCacheByPrefixesFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error purging cache by prefixes for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logPurgeEverythingCoreFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error purging everything for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logGetSmartTieredCacheFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error getting smart tiered cache for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logUpdateSmartTieredCacheFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error updating smart tiered cache for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logGetCrawlerHintsFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error getting crawler hints for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logUpdateCrawlerHintsFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error updating crawler hints for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logGetAlwaysOnlineFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error getting always online for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logUpdateAlwaysOnlineFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error updating always online for zone {ZoneId}");
+
     private readonly ILogger<CloudflareCachingUtil> _logger;
     private readonly ICloudflareClientUtil _client;
 
@@ -30,7 +73,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
+            IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
             var settings = new CloudflareCacheSettings();
 
             // Each read owns a different property and handles failures independently.
@@ -44,44 +87,56 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                 }),
                 Read("sort_query_string_for_cache", "query string sort setting", static (settings, response) =>
                 {
-                    if (response?.Result?.ZonesSortQueryStringForCache2?.Value != null)
+                    settings.QueryStringSort = response?.Result?.ZonesSortQueryStringForCache2?.Value switch
                     {
-                        settings.QueryStringSort = Enum.Parse<ZonesSortQueryStringForCacheValue>(response.Result.ZonesSortQueryStringForCache2.Value.Value.ToString());
-                    }
+                        ZonesSortQueryStringForCache2Value.On => ZonesSortQueryStringForCacheValue.On,
+                        ZonesSortQueryStringForCache2Value.Off => ZonesSortQueryStringForCacheValue.Off,
+                        null => null,
+                        { } other => Enum.Parse<ZonesSortQueryStringForCacheValue>(other.ToString())
+                    };
                 }),
                 Read("cache_level", "cache level setting", static (settings, response) =>
                 {
-                    if (response?.Result?.ZonesCacheLevel2 != null)
+                    settings.CacheLevel = response?.Result?.ZonesCacheLevel2?.Value switch
                     {
-                        settings.CacheLevel = response.Result.ZonesCacheLevel2.Value is { } value ? Enum.Parse<ZonesCacheLevelValue>(value.ToString()) : null;
-                    }
+                        ZonesCacheLevel2Value.Aggressive => ZonesCacheLevelValue.Aggressive,
+                        ZonesCacheLevel2Value.Basic => ZonesCacheLevelValue.Basic,
+                        ZonesCacheLevel2Value.Simplified => ZonesCacheLevelValue.Simplified,
+                        null => null,
+                        { } other => Enum.Parse<ZonesCacheLevelValue>(other.ToString())
+                    };
                 }),
                 Read("always_online", "always online setting", static (settings, response) =>
                 {
-                    if (response?.Result?.ZonesAlwaysOnline?.Value != null)
+                    settings.AlwaysOnline = response?.Result?.ZonesAlwaysOnline?.Value switch
                     {
-                        settings.AlwaysOnline = Enum.Parse<ZonesAlwaysOnlineValue>(response.Result.ZonesAlwaysOnline.Value.Value.ToString());
-                    }
+                        ZonesAlwaysOnlineValueComposed.On => ZonesAlwaysOnlineValue.On,
+                        ZonesAlwaysOnlineValueComposed.Off => ZonesAlwaysOnlineValue.Off,
+                        null => null,
+                        { } other => Enum.Parse<ZonesAlwaysOnlineValue>(other.ToString())
+                    };
                 }),
                 Read("development_mode", "development mode setting", static (settings, response) =>
                 {
-                    if (response?.Result?.ZonesDevelopmentMode?.Value != null)
+                    settings.DevelopmentMode = response?.Result?.ZonesDevelopmentMode?.Value switch
                     {
-                        settings.DevelopmentMode = Enum.Parse<ZonesDevelopmentModeValue>(response.Result.ZonesDevelopmentMode.Value.Value.ToString());
-                    }
+                        ZonesDevelopmentModeValueComposed.On => ZonesDevelopmentModeValue.On,
+                        ZonesDevelopmentModeValueComposed.Off => ZonesDevelopmentModeValue.Off,
+                        null => null,
+                        { } other => Enum.Parse<ZonesDevelopmentModeValue>(other.ToString())
+                    };
                 })).NoSync();
 
             async Task Read(string id, string description, Action<CloudflareCacheSettings, ZoneSettingsGetSingleSetting200Response?> assign)
             {
                 try
                 {
-                    ZoneSettingsGetSingleSetting200Response? response = await requests[id].GetAsync(cancellationToken: cancellationToken).NoSync();
+                    ZoneSettingsGetSingleSetting200Response? response = await BuildSetting(adapter, zoneId, id).GetAsync(cancellationToken: cancellationToken).NoSync();
                     assign(settings, response);
                 }
                 catch (Exception ex)
                 {
-                    if (_logger.IsEnabled(LogLevel.Debug))
-                        _logger.LogDebug(ex, "Could not get {Setting} for zone {ZoneId}", description, zoneId);
+                    _logGetCacheSettingsDebug(_logger, description, zoneId, ex);
                 }
             }
 
@@ -89,7 +144,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error getting cache settings for zone {ZoneId}", zoneId);
+            _logGetCacheSettingsFailed(_logger, zoneId, ex);
             return null;
         }
     }
@@ -99,9 +154,27 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
+            IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
             // Update each setting individually instead of using the obsolete bulk PatchAsync
-            var updateTasks = new List<Task>(5);
+            Task? first = null;
+            Task[]? updates = null;
+            int count = 0;
+
+            void Add(Task task)
+            {
+                if (first is null)
+                    first = task;
+                else
+                {
+                    if (updates is null)
+                    {
+                        updates = new Task[5];
+                        updates[count++] = first;
+                    }
+
+                    updates[count++] = task;
+                }
+            }
             
             // Update browser cache TTL.
             if (settings.BrowserCacheTtl.HasValue)
@@ -116,7 +189,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(requests["browser_cache_ttl"].PatchAsync(browserCacheRequest, cancellationToken: cancellationToken));
+                Add(BuildSetting(adapter, zoneId, "browser_cache_ttl").PatchAsync(browserCacheRequest, cancellationToken: cancellationToken));
             }
             
             // Query string sorting uses the on/off wire enum.
@@ -132,7 +205,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(requests["sort_query_string_for_cache"].PatchAsync(queryStringRequest, cancellationToken: cancellationToken));
+                Add(BuildSetting(adapter, zoneId, "sort_query_string_for_cache").PatchAsync(queryStringRequest, cancellationToken: cancellationToken));
             }
             
             // Update cache level.
@@ -148,7 +221,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(requests["cache_level"].PatchAsync(cacheLevelRequest, cancellationToken: cancellationToken));
+                Add(BuildSetting(adapter, zoneId, "cache_level").PatchAsync(cacheLevelRequest, cancellationToken: cancellationToken));
             }
             
             // Update always online only when the caller supplied it.
@@ -164,7 +237,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(requests["always_online"].PatchAsync(alwaysOnlineRequest, cancellationToken: cancellationToken));
+                Add(BuildSetting(adapter, zoneId, "always_online").PatchAsync(alwaysOnlineRequest, cancellationToken: cancellationToken));
             }
             
             // Update development mode only when the caller supplied it.
@@ -180,20 +253,17 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                         }
                     }
                 };
-                updateTasks.Add(requests["development_mode"].PatchAsync(developmentModeRequest, cancellationToken: cancellationToken));
+                Add(BuildSetting(adapter, zoneId, "development_mode").PatchAsync(developmentModeRequest, cancellationToken: cancellationToken));
             }
             
-            // Wait for all updates to complete
-            if (updateTasks.Count > 0)
-            {
-                await Task.WhenAll(updateTasks).NoSync();
-            }
+            if (first is not null)
+                await (updates is null ? first : Task.WhenAll(updates.AsSpan(0, count))).NoSync();
 
             return await GetCacheSettings(zoneId, cancellationToken);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error updating cache settings for zone {ZoneId}", zoneId);
+            _logUpdateCacheSettingsFailed(_logger, zoneId, ex);
             return null;
         }
     }
@@ -216,7 +286,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error purging cache for zone {ZoneId}", zoneId);
+            _logPurgeCacheFailed(_logger, zoneId, ex);
             return false;
         }
     }
@@ -240,7 +310,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error purging cache by hostname for zone {ZoneId}", zoneId);
+            _logPurgeCacheByHostnameFailed(_logger, zoneId, ex);
             return false;
         }
     }
@@ -264,7 +334,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error purging cache by tags for zone {ZoneId}", zoneId);
+            _logPurgeCacheByTagsFailed(_logger, zoneId, ex);
             return false;
         }
     }
@@ -288,7 +358,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error purging cache by prefixes for zone {ZoneId}", zoneId);
+            _logPurgeCacheByPrefixesFailed(_logger, zoneId, ex);
             return false;
         }
     }
@@ -322,7 +392,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error purging everything for zone {ZoneId}", zoneId);
+            _logPurgeEverythingCoreFailed(_logger, zoneId, ex);
             return false;
         }
     }
@@ -337,7 +407,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error getting smart tiered cache for zone {ZoneId}", zoneId);
+            _logGetSmartTieredCacheFailed(_logger, zoneId, ex);
             return null;
         }
     }
@@ -357,7 +427,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error updating smart tiered cache for zone {ZoneId}", zoneId);
+            _logUpdateSmartTieredCacheFailed(_logger, zoneId, ex);
             return null;
         }
     }
@@ -378,12 +448,12 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
-            return await requests["crawler_hints"].GetAsync(cancellationToken: cancellationToken).NoSync();
+            IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
+            return await BuildSetting(adapter, zoneId, "crawler_hints").GetAsync(cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error getting crawler hints for zone {ZoneId}", zoneId);
+            _logGetCrawlerHintsFailed(_logger, zoneId, ex);
             return null;
         }
     }
@@ -392,7 +462,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
+            IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
 
             var request = new ZonesZoneSettingsSingleRequest
             {
@@ -402,11 +472,11 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                 }
             };
 
-            return await requests["crawler_hints"].PatchAsync(request, cancellationToken: cancellationToken).NoSync();
+            return await BuildSetting(adapter, zoneId, "crawler_hints").PatchAsync(request, cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error updating crawler hints for zone {ZoneId}", zoneId);
+            _logUpdateCrawlerHintsFailed(_logger, zoneId, ex);
             return null;
         }
     }
@@ -427,12 +497,12 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
-            return await requests["always_online"].GetAsync(cancellationToken: cancellationToken);
+            IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
+            return await BuildSetting(adapter, zoneId, "always_online").GetAsync(cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error getting always online for zone {ZoneId}", zoneId);
+            _logGetAlwaysOnlineFailed(_logger, zoneId, ex);
             return null;
         }
     }
@@ -442,7 +512,7 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
     {
         try
         {
-            SettingsRequestBuilder requests = await GetSettingsBuilder(zoneId, cancellationToken).NoSync();
+            IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
 
             var request = new ZonesZoneSettingsSingleRequest
             {
@@ -452,11 +522,11 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
                 }
             };
 
-            return await requests["always_online"].PatchAsync(request, cancellationToken: cancellationToken).NoSync();
+            return await BuildSetting(adapter, zoneId, "always_online").PatchAsync(request, cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error updating always online for zone {ZoneId}", zoneId);
+            _logUpdateAlwaysOnlineFailed(_logger, zoneId, ex);
             return null;
         }
     }
@@ -473,11 +543,9 @@ public sealed class CloudflareCachingUtil : ICloudflareCachingUtil
         return UpdateAlwaysOnline(zoneId, false, cancellationToken);
     }
 
-    private async ValueTask<SettingsRequestBuilder> GetSettingsBuilder(string zoneId, CancellationToken cancellationToken)
+    internal static WithSettingItemRequestBuilder BuildSetting(IRequestAdapter adapter, string zoneId, string settingId)
     {
-        // Cloudflare deprecated bulk settings access. Keep using the individual setting endpoints.
-        var adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
         string baseUrl = adapter.BaseUrl ?? throw new InvalidOperationException("The Cloudflare request adapter has no base URL.");
-        return new SettingsRequestBuilder(new Dictionary<string, object> { ["baseurl"] = baseUrl, ["zoneId"] = zoneId }, adapter);
+        return new WithSettingItemRequestBuilder(new Dictionary<string, object> { ["baseurl"] = baseUrl, ["zoneId"] = zoneId, ["settingId"] = settingId }, adapter);
     }
 }
